@@ -5,7 +5,11 @@
   "type": "module",
   "scripts": {
     "dev": "concurrently -k \"vite --host 0.0.0.0\" \"node --watch server/index.js\"",
+    "dev:worker": "vite build && wrangler dev",
     "build": "vite build",
+    "deploy": "vite build && wrangler deploy",
+    "cf:migrate:local": "wrangler d1 migrations apply circuit-maker --local",
+    "cf:migrate:remote": "wrangler d1 migrations apply circuit-maker --remote",
     "start": "node server/index.js",
     "preview": "vite preview --host 0.0.0.0"
   },
@@ -20,6 +24,7 @@
   "devDependencies": {
     "@vitejs/plugin-react": "^4.3.4",
     "concurrently": "^9.1.2",
-    "vite": "^6.0.7"
+    "vite": "^6.0.7",
+    "wrangler": "^4.172.1"
   }
 }

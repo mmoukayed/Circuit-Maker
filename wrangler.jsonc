@@ -1,0 +1,43 @@
+{
+	"$schema": "node_modules/wrangler/config-schema.json",
+	"name": "circuit-maker",
+	"main": "server/worker.js",
+	"compatibility_date": "2026-12-01",
+	"routes": [
+		{
+			"pattern": "circuitmaker.mohd.top",
+			"custom_domain": true
+		}
+	],
+	"assets": {
+		"directory": "./dist",
+		"binding": "ASSETS",
+		"not_found_handling": "single-page-application",
+		"run_worker_first": [
+			"/api/*",
+			"/mcp",
+			"/.well-known/*",
+			"/oauth/*"
+		]
+	},
+	"vars": {
+		"PUBLIC_URL": "https://circuitmaker.mohd.top",
+		"MCP_OWNER_ID": "mcp-workspace"
+	},
+	"d1_databases": [
+		{
+			"binding": "DB",
+			"database_name": "circuit-maker",
+			"database_id": "652520ac-65fb-4b63-a380-6c245b31ab48",
+			"migrations_dir": "migrations"
+		},
+		{
+			"binding": "circuit_maker",
+			"database_name": "circuit-maker",
+			"database_id": "652520ac-65fb-4b63-a380-6c245b31ab48"
+		}
+	],
+	"observability": {
+		"enabled": true
+	}
+}

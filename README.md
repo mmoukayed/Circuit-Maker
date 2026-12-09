@@ -9,19 +9,56 @@ A schematic workbench for creating, saving, and analyzing DC and AC circuits, wi
 3. Copy `.env.example` to `.env` and set a long `SESSION_SECRET`.
 4. Run `npm run dev` and open `http://localhost:5173`.
 
-`npm run build` creates the production frontend in `dist`. Set `NODE_ENV=production` and run `npm start` to serve the built app and API from one process. SQLite runs through WebAssembly, so it does not need a native build toolchain. Data is stored in `data/circuits.db` by default; set `DB_PATH` to use a persistent volume when deploying.
+`npm run build` creates the production frontend in `dist`. Set `NODE_ENV=production` and run `npm start` to serve the built app and API from one Node process. Local Node mode stores SQLite data in `data/circuits.db` (set `DB_PATH` for a custom path).
+
+To preview the Cloudflare Workers bundle locally (using Miniflare + local D1):
+
+1. Copy `.dev.vars.example` to `.dev.vars` (optional for Google OAuth / `MCP_API_TOKEN` locally).
+2. Apply the D1 schema locally: `npm run cf:migrate:local`.
+3. Run `npm run dev:worker`.
+
+## Deploy to Cloudflare Workers (`circuitmaker.mohd.top`)
+
+The repository includes [wrangler.jsonc](wrangler.jsonc), [server/worker.js](server/worker.js), [server/d1-store.js](server/d1-store.js), and [migrations/0001_init.sql](migrations/0001_init.sql) configured for Cloudflare Workers Static Assets + D1 on the custom domain `circuitmaker.mohd.top` (assuming `mohd.top` is an active zone in your Cloudflare account).
+
+1. Authenticate Wrangler: `npx wrangler login`.
+2. Create the D1 database: `npx wrangler d1 create circuit-maker`.
+3. Copy the returned `database_id` into `d1_databases[0].database_id` in [wrangler.jsonc](wrangler.jsonc).
+4. Apply the schema to remote D1: `npm run cf:migrate:remote`.
+5. Set Worker secrets:
+   - `npx wrangler secret put SESSION_SECRET`
+   - `npx wrangler secret put GOOGLE_CLIENT_ID`
+   - `npx wrangler secret put GOOGLE_CLIENT_SECRET`
+   - Optional global token: `npx wrangler secret put MCP_API_TOKEN`
+6. In Google Cloud Console, add `https://circuitmaker.mohd.top/api/auth/google/callback` to your OAuth client's **Authorized redirect URIs** (and `https://circuitmaker.mohd.top` to **Authorized JavaScript origins**).
+7. Deploy: `npm run deploy`.
 
 ## Google sign in
 
-Create a Google OAuth 2.0 web client and add `http://localhost:5173/api/auth/google/callback` as an authorized redirect URI for the Vite development server. Set `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` in `.env`. For production, register the deployed callback URL and set `PUBLIC_URL` when the service sits behind a reverse proxy.
+Create a Google OAuth 2.0 web client and add `http://localhost:5173/api/auth/google/callback` (plus `https://circuitmaker.mohd.top/api/auth/google/callback` for production) as an authorized redirect URI. Set `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` in `.env` locally or via `wrangler secret put` on Cloudflare Workers.
 
 Saving, updating, opening, and deleting account circuits requires Google sign in. Saved circuits receive UUIDs. Use **Share** or **File → Copy share link** to copy `/circuit/<uuid>`; anyone with that link can view the circuit, and saving a shared circuit creates a separate copy in the signed-in user's account.
 
-## MCP server
+## MCP server & ChatGPT OAuth
 
-Circuit Maker exposes a Streamable HTTP MCP endpoint at `/mcp`. Sign in with Google, open **Workbench settings**, and generate a personal MCP token. The token is shown once; copy it into your MCP client with the endpoint URL (for example `https://your-host.example/mcp`) and an `Authorization: Bearer <token>` header. Personal tokens are stored as hashes and can be rotated from settings. They give the AI access to projects owned by that Google account.
+Circuit Maker exposes a Streamable HTTP MCP endpoint at `/mcp` (`https://circuitmaker.mohd.top/mcp` in production) with full **OAuth 2.1 + PKCE (`S256`) + Dynamic Client Registration** and **Client ID Metadata Document (CIMD)** support, backed by Google Sign-In.
 
-The tools are `list_projects`, `get_project`, `save_circuit`, and `simulate_circuit`. For server-wide integrations, set `MCP_API_TOKEN`; those requests use `MCP_OWNER_ID` (default `mcp-workspace`). Use HTTPS when exposing the endpoint outside a local development environment.
+### Connecting to ChatGPT (OAuth)
+
+1. In ChatGPT, enable **Settings → Connectors / Apps → Advanced → Developer Mode**.
+2. Create a custom MCP connector with URL `https://circuitmaker.mohd.top/mcp` and authentication set to **OAuth**.
+3. ChatGPT will automatically discover `/.well-known/oauth-protected-resource`, `/.well-known/oauth-authorization-server`, and `/oauth/register`, open the Circuit Maker sign-in/consent prompt, and issue scoped OAuth tokens tied to your Google account.
+
+### Connecting with Bearer tokens
+
+For MCP clients that use static headers, sign in with Google, open **Workbench settings**, and generate a personal MCP token (`Authorization: Bearer <token>`). Personal tokens are stored as SHA-256 hashes and can be rotated from settings. For server-wide integrations, set `MCP_API_TOKEN` (`MCP_OWNER_ID`, default `mcp-workspace`).
+
+### Available MCP tools
+
+- **Catalog & discovery**: `get_catalog`, `list_projects`, `get_project`, `search`, `fetch`
+- **Circuit lifecycle**: `create_circuit`, `save_circuit`, `update_circuit`, `delete_project`
+- **Components & wiring**: `add_component`, `update_component`, `remove_component`, `add_wire` (supports pin-based `from`/`to` endpoints with orthogonal routing), `remove_wire`
+- **Simulation & measurements**: `simulate_circuit` (DC or AC on a saved `projectId` or inline `circuit`), `measure_multimeter` (`voltage`, `current`, or `resistance`)
 
 ## Supported schematic components
 

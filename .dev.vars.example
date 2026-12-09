@@ -1,0 +1,6 @@
+# Copy to .dev.vars for local Cloudflare Workers testing (`npm run dev:worker`)
+# In production, set these with `wrangler secret put <NAME>`:
+SESSION_SECRET=replace-with-a-long-random-secret
+GOOGLE_CLIENT_ID=
+GOOGLE_CLIENT_SECRET=
+MCP_API_TOKEN=
