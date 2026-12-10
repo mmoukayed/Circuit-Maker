@@ -58,7 +58,11 @@ For MCP clients that use static headers, sign in with Google, open **Workbench s
 - **Catalog & discovery**: `get_catalog`, `list_projects`, `get_project`, `search`, `fetch`
 - **Circuit lifecycle**: `create_circuit`, `save_circuit`, `update_circuit`, `delete_project`
 - **Components & wiring**: `add_component`, `update_component`, `remove_component`, `add_wire` (supports pin-based `from`/`to` endpoints with orthogonal routing), `remove_wire`
-- **Simulation & measurements**: `simulate_circuit` (DC or AC on a saved `projectId` or inline `circuit`), `measure_multimeter` (`voltage`, `current`, or `resistance`)
+- **Simulation & measurements**: `simulate_circuit` (DC, AC, or transient time-domain on a saved `projectId` or inline `circuit`; transient takes `tstop`/`tstep` and returns node-voltage and component-current time series), `measure_multimeter` (`voltage`, `current`, or `resistance`)
+
+## Transient analysis
+
+Select **TRAN** in the toolbar to run time-domain simulations. Stop time and step are set next to the frequency field (step 0 = automatic: 1000 samples, capped at 50 per period of any AC/CLK source). The solver uses implicit backward-Euler companion models — capacitors as `C/dt` conductances with a `(C/dt)·v_prev` current source, inductors as `dt/L` conductances with an `i_prev` current source — with `v_C(0)=0` and `i_L(0)=0`. AC sources follow `value·sin(2πf·t)` and CLK sources toggle at the set frequency at 50% duty. Results appear in a **Time domain** tab with node-voltage and component-current charts.
 
 ## Firebase (Analytics + Performance Monitoring)
 

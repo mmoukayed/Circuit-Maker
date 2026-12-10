@@ -374,7 +374,7 @@ export const mcpTools = [
   },
   {
     name: 'simulate_circuit',
-    description: 'Run DC operating point or AC phasor simulation on either a saved project (by projectId) or an inline circuit object, returning node voltages, component voltages/currents/powers/phases, KCL/Mesh equations, and (when two or more independent sources are active) a superposition breakdown of each source contribution.',
+    description: 'Run DC operating point, AC phasor, or transient time-domain simulation on either a saved project (by projectId) or an inline circuit object. Transient uses backward-Euler companion models (v_C(0)=0, i_L(0)=0); AC sources follow value·sin(2πf·t) and CLK toggles at f. Returns node voltages, component voltages/currents/powers/phases (DC/AC) or time-series traces (TRAN), KCL/Mesh equations, and (when two or more independent sources are active in DC/AC) a superposition breakdown.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -387,8 +387,10 @@ export const mcpTools = [
           },
           required: ['components', 'wires']
         },
-        analysis: { type: 'string', enum: ['dc', 'ac'] },
-        frequency: { type: 'number', description: 'AC frequency in Hz (default 1000)' }
+        analysis: { type: 'string', enum: ['dc', 'ac', 'tran'], description: 'dc = operating point, ac = phasor at frequency, tran = time domain' },
+        frequency: { type: 'number', description: 'AC/CLK frequency in Hz (default 1000)' },
+        tstop: { type: 'number', description: 'Transient stop time in seconds (default 0.005)' },
+        tstep: { type: 'number', description: 'Transient time step in seconds; 0/omitted = automatic' }
       },
       additionalProperties: false
     }
@@ -409,7 +411,7 @@ export const mcpTools = [
           required: ['components', 'wires']
         },
         mode: { type: 'string', enum: ['voltage', 'current', 'resistance'] },
-        analysis: { type: 'string', enum: ['dc', 'ac'] },
+        analysis: { type: 'string', enum: ['dc', 'ac', 'tran'], description: 'tran falls back to the DC operating point for metering' },
         frequency: { type: 'number' },
         probeA: {
           type: 'object',
@@ -672,8 +674,27 @@ export async function executeMcpTool(store, name, args = {}, owner = 'mcp-worksp
     if (!targetCircuit) throw new Error('Provide either projectId or circuit.');
     const analysis = args.analysis || 'dc';
     const frequency = Number(args.frequency) || 1000;
-    const solution = simulateCircuit(targetCircuit, { analysis, frequency });
+    const solution = simulateCircuit(targetCircuit, { analysis, frequency, tstop: args.tstop, tstep: args.tstep });
     const partById = new Map((targetCircuit.components || []).map((part) => [part.id, part]));
+    if (analysis === 'tran') {
+      return {
+        ...(projectId ? { projectId, shareUrl: shareUrlFor(baseUrl, projectId) } : {}),
+        analysis: 'tran',
+        tstop: solution.tstop,
+        tstep: solution.tstep,
+        points: solution.points,
+        times: solution.times,
+        nodeTraces: solution.nodeTraces.map((trace) => ({ node: trace.node, index: trace.index, samples: trace.samples.map((value) => Number(value.toFixed(8))) })),
+        componentTraces: solution.componentTraces.map((trace) => ({
+          id: trace.id,
+          label: partById.get(trace.id)?.label || trace.label,
+          type: trace.type,
+          name: TYPES[trace.type]?.name || trace.type,
+          samples: trace.samples.map((value) => Number(value.toFixed(10)))
+        })),
+        nodes: solution.nodes.map((node) => ({ node: node.node, index: node.index, voltage: node.voltage, phase: node.phase, real: node.real, imaginary: node.imaginary }))
+      };
+    }
     return {
       ...(projectId ? { projectId, shareUrl: shareUrlFor(baseUrl, projectId) } : {}),
       analysis: solution.analysis,
@@ -717,7 +738,7 @@ export async function executeMcpTool(store, name, args = {}, owner = 'mcp-worksp
     let targetCircuit = args.circuit;
     if (args.projectId) targetCircuit = (await loadOwnedProject(store, args.projectId, owner)).circuit;
     if (!targetCircuit) throw new Error('Provide either projectId or circuit.');
-    const analysis = args.analysis || 'dc';
+    const analysis = (args.analysis === 'tran' ? 'dc' : args.analysis) || 'dc';
     const frequency = Number(args.frequency) || 1000;
     const mode = args.mode;
     if (mode === 'current') {

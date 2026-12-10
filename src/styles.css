@@ -513,3 +513,16 @@ input, textarea, select, [contenteditable="true"] { user-select: text; -webkit-u
   .preview-actions { flex-wrap: wrap; }
   .preview-actions .preview-delete { margin-left: 0; }
 }
+
+/* Transient time-domain charts */
+.time-domain-workspace { display: grid; gap: 14px; padding: 14px; overflow-y: auto; }
+.transient-chart { background: #0d1318; border: 1px solid #1a242b; border-radius: 8px; padding: 6px 8px 4px; }
+.transient-chart svg { width: 100%; height: 210px; display: block; }
+.chart-grid { stroke: #1a242b; stroke-width: 1; }
+.chart-label { fill: #62717e; font-size: 10px; font-family: 'Manrope', system-ui, sans-serif; }
+.chart-trace { stroke-width: 1.6; stroke-linejoin: round; stroke-linecap: round; }
+.chart-legend { display: flex; flex-wrap: wrap; gap: 6px 14px; padding: 6px 4px 4px; }
+.chart-legend span { display: inline-flex; align-items: center; gap: 6px; color: #b7c4cf; font-size: 11px; font-weight: 600; }
+.chart-legend i { width: 10px; height: 3px; border-radius: 2px; display: inline-block; }
+.trace-select { background: #0d1318; color: #e4eaf0; border: 1px solid #222c34; border-radius: 6px; padding: 5px 8px; font-size: 12px; font-family: inherit; }
+.trace-select:focus { outline: none; border-color: #54d9c5; }

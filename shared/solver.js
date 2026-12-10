@@ -658,8 +658,276 @@ function superpositionAnalysis(components, wires, model, { analysis, frequency }
   };
 }
 
-export function simulateCircuit(circuit, { analysis = 'dc', frequency = 1000 } = {}) {
-  if (!['dc', 'ac'].includes(analysis)) throw new Error('Analysis must be either DC or AC.');
+const timeSourceValue = (component, t, frequency) => {
+  const value = Number(component.value) || 0;
+  if (component.type === 'AC') return value * Math.sin(2 * Math.PI * frequency * Math.max(t, 0));
+  if (component.type === 'CLK') {
+    const period = frequency > 0 ? 1 / frequency : 1;
+    const phase = (((t / period) % 1) + 1) % 1;
+    return phase < 0.5 ? value : 0;
+  }
+  return value;
+};
+
+/**
+ * Transient (time-domain) analysis using implicit backward-Euler companion models:
+ * each capacitor becomes a conductance C/dt in parallel with a current source (C/dt)·v_prev,
+ * each inductor a conductance dt/L in parallel with a current source i_prev. The MNA matrix
+ * is time-invariant, so it is assembled and factored once per step from the same stamp set
+ * and only the right-hand side changes. Initial conditions are v_C(0) = 0, i_L(0) = 0.
+ * AC sources follow value·sin(2πf·t); CLK sources toggle 0/value at 50% duty at f; V, BATT,
+ * and I stay constant. Dependent sources keep their linear stamps at every step.
+ */
+export function simulateTransient(circuit, { tstop = 0.005, tstep = null, frequency = 1000, maxPoints = 2000 } = {}) {
+  const stop = Number(tstop);
+  if (!Number.isFinite(stop) || stop <= 0) throw new Error('Transient stop time must be above zero.');
+  const alignedCircuit = normalizeCircuitGrid(circuit);
+  const { components, wires } = validateCircuitForSolver(alignedCircuit);
+  const hasTimeVarying = components.some((component) => component.type === 'AC' || component.type === 'CLK');
+  const frequencyValue = Math.max(Number(frequency) || 1000, 1e-9);
+  let dt = Number(tstep) || 0;
+  if (!Number.isFinite(dt) || dt <= 0) {
+    dt = stop / 1000;
+    if (hasTimeVarying) dt = Math.min(dt, 1 / (50 * frequencyValue));
+    dt = Math.min(dt, stop);
+  }
+  if (dt <= 0) throw new Error('Transient step must be above zero.');
+  if (dt > stop) dt = stop;
+  const stepCount = Math.max(1, Math.ceil((stop + 1e-12) / dt));
+  const stride = Math.max(1, Math.ceil((stepCount + 1) / maxPoints));
+
+  const { pins, nodeOf, nodeCount, locations, terminalNodes, wireNodes, hasGround } = buildNodes(components, wires);
+  const sources = components.filter((c) => VOLTAGE_SOURCE_TYPES.has(c.type) || ['VCVS', 'CCVS'].includes(c.type) || (['SW', 'BTN'].includes(c.type) && Number(c.value) > 0.5));
+  const controlBranches = components.filter((c) => ['CCCS', 'CCVS'].includes(c.type) && c.controlMode !== 'reference');
+  const size = nodeCount + sources.length + controlBranches.length;
+  if (!size) throw new Error('The circuit has no electrical nodes.');
+  const branchIndex = new Map(sources.map((c, i) => [c.id, nodeCount + i]));
+  const controlBranchIndex = new Map(controlBranches.map((c, i) => [c.id, nodeCount + sources.length + i]));
+  const componentById = new Map(components.map((component) => [component.id, component]));
+
+  const matrix = Array.from({ length: size }, () => Array.from({ length: size }, () => [...C0]));
+  const stampAdmittance = (a, b, y) => {
+    if (a >= 0) matrix[a][a] = add(matrix[a][a], y);
+    if (b >= 0) matrix[b][b] = add(matrix[b][b], y);
+    if (a >= 0 && b >= 0) {
+      matrix[a][b] = sub(matrix[a][b], y);
+      matrix[b][a] = sub(matrix[b][a], y);
+    }
+  };
+  const stampVoltageBranch = (a, b, k) => {
+    if (a >= 0) { matrix[a][k] = add(matrix[a][k], [1, 0]); matrix[k][a] = add(matrix[k][a], [1, 0]); }
+    if (b >= 0) { matrix[b][k] = sub(matrix[b][k], [1, 0]); matrix[k][b] = sub(matrix[k][b], [1, 0]); }
+  };
+  const addControlVoltageToRow = (row, plus, minus, gain) => {
+    if (plus >= 0) matrix[row][plus] = sub(matrix[row][plus], [gain, 0]);
+    if (minus >= 0) matrix[row][minus] = add(matrix[row][minus], [gain, 0]);
+  };
+  const addControlVoltageToOutput = (a, b, plus, minus, gain) => {
+    if (a >= 0 && plus >= 0) matrix[a][plus] = add(matrix[a][plus], [gain, 0]);
+    if (a >= 0 && minus >= 0) matrix[a][minus] = sub(matrix[a][minus], [gain, 0]);
+    if (b >= 0 && plus >= 0) matrix[b][plus] = sub(matrix[b][plus], [gain, 0]);
+    if (b >= 0 && minus >= 0) matrix[b][minus] = add(matrix[b][minus], [gain, 0]);
+  };
+
+  const capacitors = [];
+  const inductors = [];
+  const currentSources = [];
+  for (const component of components) {
+    if (component.type === 'GND') continue;
+    const componentPins = pins.get(component.id);
+    const [pa, pb] = componentPins;
+    const a = nodeOf(pa);
+    const b = nodeOf(pb);
+    const value = Number(component.value) || 0;
+    if (RESISTOR_TYPES.has(component.type)) {
+      if (value <= 0) throw new Error(`${component.label || 'Resistor'} must have a resistance above zero.`);
+      stampAdmittance(a, b, [1 / value, 0]);
+    } else if (component.type === 'POT') {
+      if (value <= 0) throw new Error(`${component.label || 'Potentiometer'} must have a resistance above zero.`);
+      const wiper = Math.max(0.001, Math.min(0.999, Number(component.wiper ?? 0.5)));
+      stampAdmittance(a, nodeOf(componentPins[2]), [1 / (value * wiper), 0]);
+      stampAdmittance(nodeOf(componentPins[2]), b, [1 / (value * (1 - wiper)), 0]);
+    } else if (component.type === 'C') {
+      if (value <= 0) throw new Error(`${component.label || 'Capacitor'} must have a capacitance above zero for transient analysis.`);
+      capacitors.push({ component, a, b, conductance: value / dt, voltage: 0 });
+      stampAdmittance(a, b, [value / dt, 0]);
+    } else if (component.type === 'L') {
+      if (value <= 0) throw new Error(`${component.label || 'Inductor'} must have an inductance above zero for transient analysis.`);
+      inductors.push({ component, a, b, conductance: dt / value, current: 0 });
+      stampAdmittance(a, b, [dt / value, 0]);
+    } else if (component.type === 'I') {
+      currentSources.push({ component, a, b, value });
+    } else if (component.type === 'VCVS') {
+      const reference = component.controlMode === 'reference' ? pins.get(component.controlReferenceId) : null;
+      const controlPlus = nodeOf(reference ? reference[0] : componentPins[2]);
+      const controlMinus = nodeOf(reference ? reference[1] : componentPins[3]);
+      const k = branchIndex.get(component.id);
+      stampVoltageBranch(a, b, k);
+      addControlVoltageToRow(k, controlPlus, controlMinus, value);
+    } else if (component.type === 'VCCS') {
+      const reference = component.controlMode === 'reference' ? pins.get(component.controlReferenceId) : null;
+      const controlPlus = nodeOf(reference ? reference[0] : componentPins[2]);
+      const controlMinus = nodeOf(reference ? reference[1] : componentPins[3]);
+      addControlVoltageToOutput(a, b, controlPlus, controlMinus, value);
+    } else if (component.type === 'CCCS' || component.type === 'CCVS') {
+      if (component.controlMode === 'reference') {
+        const reference = componentById.get(component.controlReferenceId);
+        if (reference?.type === 'I') {
+          if (component.type === 'CCVS') stampVoltageBranch(a, b, branchIndex.get(component.id));
+          // rhs-driven at each step
+        } else {
+          const referenceK = branchIndex.get(reference?.id);
+          if (referenceK === undefined) throw new Error(`${component.label || component.type} needs a referenced element with a defined branch current.`);
+          if (component.type === 'CCVS') {
+            const k = branchIndex.get(component.id);
+            stampVoltageBranch(a, b, k);
+            matrix[k][referenceK] = sub(matrix[k][referenceK], [value, 0]);
+          } else {
+            if (a >= 0) matrix[a][referenceK] = add(matrix[a][referenceK], [value, 0]);
+            if (b >= 0) matrix[b][referenceK] = sub(matrix[b][referenceK], [value, 0]);
+          }
+        }
+      } else {
+        const controlPlus = nodeOf(componentPins[2]);
+        const controlMinus = nodeOf(componentPins[3]);
+        const controlK = controlBranchIndex.get(component.id);
+        stampVoltageBranch(controlPlus, controlMinus, controlK);
+        if (component.type === 'CCVS') {
+          const k = branchIndex.get(component.id);
+          stampVoltageBranch(a, b, k);
+          matrix[k][controlK] = sub(matrix[k][controlK], [value, 0]);
+        } else {
+          if (a >= 0) matrix[a][controlK] = add(matrix[a][controlK], [value, 0]);
+          if (b >= 0) matrix[b][controlK] = sub(matrix[b][controlK], [value, 0]);
+        }
+      }
+    } else if (['SW', 'BTN'].includes(component.type) && value > 0.5) {
+      stampVoltageBranch(a, b, branchIndex.get(component.id));
+    } else if (VOLTAGE_SOURCE_TYPES.has(component.type)) {
+      stampVoltageBranch(a, b, branchIndex.get(component.id));
+    }
+  }
+
+  const times = [];
+  const nodeSamples = Array.from({ length: nodeCount }, () => []);
+  const componentSamples = components.filter((c) => c.type !== 'GND').map((c) => ({ id: c.id, label: c.label || c.id, type: c.type, samples: [] }));
+  const sampleIndex = new Map(componentSamples.map((entry, index) => [entry.id, index]));
+  let lastNodeVoltages = Array.from({ length: nodeCount }, () => 0);
+  let lastComponentCurrents = new Map();
+
+  for (let step = 0; step <= stepCount; step++) {
+    const t = Math.min(step * dt, stop);
+    const rhs = Array.from({ length: size }, () => [...C0]);
+    const stampCurrent = (a, b, val) => {
+      if (a >= 0) rhs[a] = sub(rhs[a], [val, 0]);
+      if (b >= 0) rhs[b] = add(rhs[b], [val, 0]);
+    };
+    for (const component of components) {
+      if (VOLTAGE_SOURCE_TYPES.has(component.type)) {
+        const k = branchIndex.get(component.id);
+        rhs[k] = [timeSourceValue(component, t, frequencyValue), 0];
+      } else if (component.type === 'I') {
+        const componentPins = pins.get(component.id);
+        stampCurrent(nodeOf(componentPins[0]), nodeOf(componentPins[1]), timeSourceValue(component, t, frequencyValue));
+      } else if (['CCCS', 'CCVS'].includes(component.type) && component.controlMode === 'reference') {
+        const reference = componentById.get(component.controlReferenceId);
+        if (reference?.type === 'I') {
+          const sensed = timeSourceValue(reference, t, frequencyValue);
+          const componentPins = pins.get(component.id);
+          const a = nodeOf(componentPins[0]);
+          const b = nodeOf(componentPins[1]);
+          const value = Number(component.value) || 0;
+          if (component.type === 'CCVS') rhs[branchIndex.get(component.id)] = [value * sensed, 0];
+          else stampCurrent(a, b, value * sensed);
+        }
+      }
+    }
+    for (const cap of capacitors) {
+      // companion current source (C/dt)·v_prev, directed b -> a so it injects into the positive node
+      if (cap.a >= 0) rhs[cap.a] = add(rhs[cap.a], [cap.conductance * cap.voltage, 0]);
+      if (cap.b >= 0) rhs[cap.b] = sub(rhs[cap.b], [cap.conductance * cap.voltage, 0]);
+    }
+    for (const ind of inductors) {
+      stampCurrent(ind.a, ind.b, ind.current);
+    }
+
+    const solution = solveLinear(matrix, rhs);
+    const nodeVoltage = (node) => node < 0 ? 0 : solution[node][0];
+
+    if (step % stride === 0 || step === stepCount) {
+      times.push(Number(t.toPrecision(10)));
+      for (let i = 0; i < nodeCount; i++) nodeSamples[i].push(nodeVoltage(i));
+      const currents = new Map();
+      for (const component of components) {
+        if (component.type === 'GND') continue;
+        const componentPins = pins.get(component.id);
+        const a = nodeOf(componentPins[0]);
+        const b = nodeOf(componentPins[1]);
+        const v = nodeVoltage(a) - nodeVoltage(b);
+        const value = Number(component.value) || 0;
+        let current = 0;
+        if (RESISTOR_TYPES.has(component.type)) current = v / value;
+        else if (component.type === 'POT') {
+          const wiper = Math.max(0.001, Math.min(0.999, Number(component.wiper ?? 0.5)));
+          current = (nodeVoltage(a) - nodeVoltage(nodeOf(componentPins[2]))) / (value * wiper);
+        } else if (component.type === 'C') current = (value / dt) * (v - (capacitors.find((c) => c.component.id === component.id)?.voltage ?? 0));
+        else if (component.type === 'L') current = inductors.find((c) => c.component.id === component.id)?.current ?? 0;
+        else if (component.type === 'I') current = timeSourceValue(component, t, frequencyValue);
+        else if (component.type === 'VCCS') {
+          const reference = component.controlMode === 'reference' ? pins.get(component.controlReferenceId) : null;
+          const controlPlus = nodeOf(reference ? reference[0] : componentPins[2]);
+          const controlMinus = nodeOf(reference ? reference[1] : componentPins[3]);
+          current = value * (nodeVoltage(controlPlus) - nodeVoltage(controlMinus));
+        } else if (component.type === 'CCCS') {
+          const reference = component.controlMode === 'reference' ? componentById.get(component.controlReferenceId) : null;
+          if (reference?.type === 'I') current = value * timeSourceValue(reference, t, frequencyValue);
+          else if (reference) current = value * solution[branchIndex.get(reference.id)]?.[0] * 0; // not tracked: control-branch unknown
+          else current = value * (solution[controlBranchIndex.get(component.id)]?.[0] ?? 0);
+        } else if (branchIndex.has(component.id)) current = solution[branchIndex.get(component.id)]?.[0] ?? 0;
+        currents.set(component.id, current);
+        const entry = componentSamples[sampleIndex.get(component.id)];
+        entry.samples.push(current);
+      }
+      lastComponentCurrents = currents;
+      lastNodeVoltages = Array.from({ length: nodeCount }, (_, i) => nodeVoltage(i));
+    }
+
+    // advance reactive state
+    for (const cap of capacitors) cap.voltage = nodeVoltage(cap.a) - nodeVoltage(cap.b);
+    for (const ind of inductors) ind.current = ind.current + ind.conductance * (nodeVoltage(ind.a) - nodeVoltage(ind.b));
+  }
+
+  const nodeVoltages = [
+    { node: hasGround ? 'GND' : 'REF', index: -1, voltage: 0, phase: 0, real: 0, imaginary: 0, locations: locations.get(-1) || [] },
+    ...nodeSamples.map((samples, i) => ({
+      node: `N${i + 1}`, index: i, voltage: samples.at(-1) ?? 0, phase: 0, real: lastNodeVoltages[i] ?? 0, imaginary: 0, locations: locations.get(i) || []
+    }))
+  ];
+  const finalCurrents = components.map((component) => ({
+    id: component.id,
+    value: Number(component.value) || 0,
+    voltage: 0,
+    voltagePhase: 0,
+    current: Math.abs(lastComponentCurrents.get(component.id) ?? 0),
+    currentReal: lastComponentCurrents.get(component.id) ?? 0,
+    currentImaginary: 0,
+    phase: 0,
+    terminalCurrents: [[lastComponentCurrents.get(component.id) ?? 0, 0], [-(lastComponentCurrents.get(component.id) ?? 0), 0]],
+    activePower: 0, reactivePower: 0, apparentPower: 0
+  }));
+  return {
+    analysis: 'tran', frequency: frequencyValue, tstop: stop, tstep: dt, steps: stepCount, points: times.length,
+    times, nodeTraces: nodeSamples.map((samples, i) => ({ node: `N${i + 1}`, index: i, samples })),
+    componentTraces: componentSamples,
+    components: finalCurrents, nodes: nodeVoltages, terminalNodes, wireNodes,
+    superposition: { applicable: false, reason: 'Superposition contributions are available for DC and AC analyses.' },
+    equations: { nodal: [], mesh: [], meshReason: 'Mesh equations are generated for DC and AC analyses only.' }
+  };
+}
+
+export function simulateCircuit(circuit, { analysis = 'dc', frequency = 1000, tstop, tstep } = {}) {
+  if (!['dc', 'ac', 'tran'].includes(analysis)) throw new Error('Analysis must be DC, AC, or transient.');
+  if (analysis === 'tran') return simulateTransient(circuit, { tstop, tstep, frequency });
   if (analysis === 'ac' && (!Number.isFinite(Number(frequency)) || Number(frequency) <= 0)) throw new Error('AC frequency must be above zero.');
   const alignedCircuit = normalizeCircuitGrid(circuit);
   const { components, wires } = validateCircuitForSolver(alignedCircuit);
