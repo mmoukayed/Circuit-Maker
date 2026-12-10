@@ -538,14 +538,10 @@ function solveMnaSystem(components, wires, { analysis = 'dc', frequency = 1000, 
   return { solution, pins, nodeOf, nodeCount, locations, terminalNodes, wireNodes, hasGround, sources, controlBranches, branchIndex, controlBranchIndex, componentById, matrix, rhs };
 }
 
-export function simulateCircuit(circuit, { analysis = 'dc', frequency = 1000 } = {}) {
-  if (!['dc', 'ac'].includes(analysis)) throw new Error('Analysis must be either DC or AC.');
-  if (analysis === 'ac' && (!Number.isFinite(Number(frequency)) || Number(frequency) <= 0)) throw new Error('AC frequency must be above zero.');
-  const alignedCircuit = normalizeCircuitGrid(circuit);
-  const { components, wires } = validateCircuitForSolver(alignedCircuit);
-  const { solution, pins, nodeOf, nodeCount, locations, terminalNodes, wireNodes, hasGround, sources, controlBranches, branchIndex, controlBranchIndex, componentById, matrix, rhs } = solveMnaSystem(components, wires, { analysis, frequency });
+function computeComponentResults(model, components, analysis, frequency) {
+  const { solution, pins, nodeOf, branchIndex, controlBranchIndex, componentById } = model;
   const voltage = (node) => node < 0 ? [...C0] : solution[node];
-  const results = components.map((component) => {
+  return components.map((component) => {
     if (component.type === 'GND') return { id: component.id, value: 0, voltage: 0, voltagePhase: 0, current: 0, currentReal: 0, currentImaginary: 0, terminalCurrents: [[0, 0]], activePower: 0, reactivePower: 0, apparentPower: 0, phase: 0 };
     const componentPins = pins.get(component.id);
     const [pa, pb] = componentPins;
@@ -592,6 +588,85 @@ export function simulateCircuit(circuit, { analysis = 'dc', frequency = 1000 } =
       apparentPower: mag(v) * mag(current)
     };
   });
+}
+
+const SUPERPOSITION_SOURCE_TYPES = new Set(['V', 'BATT', 'CLK', 'I']);
+
+/**
+ * Superposition theorem: for linear circuits with multiple independent sources, the response
+ * equals the sum of the responses to each source acting alone (all other independent sources
+ * zeroed: voltage sources become shorts, current sources become opens). The combined MNA solve
+ * already yields the exact superposed totals; this separates the per-source contributions and
+ * verifies they sum back to the combined solution.
+ */
+function superpositionAnalysis(components, wires, model, { analysis, frequency } = {}) {
+  const independentSources = components.filter((component) => (
+    (SUPERPOSITION_SOURCE_TYPES.has(component.type) || (component.type === 'AC' && analysis === 'ac'))
+    && Number(component.value) !== 0
+  ));
+  if (independentSources.length < 2) {
+    return { applicable: false, reason: independentSources.length ? 'Superposition separates contributions when two or more independent sources are active.' : 'No active independent sources to separate.' };
+  }
+  if (independentSources.length > 8) {
+    return { applicable: false, reason: `Superposition is limited to 8 independent sources; this circuit has ${independentSources.length}.` };
+  }
+  const contributions = [];
+  for (const activeSource of independentSources) {
+    const subComponents = components.map((component) => (
+      (SUPERPOSITION_SOURCE_TYPES.has(component.type) || component.type === 'AC') && component.id !== activeSource.id
+        ? { ...component, value: 0 }
+        : component
+    ));
+    let subModel;
+    try {
+      subModel = solveMnaSystem(subComponents, wires, { analysis, frequency });
+    } catch {
+      return { applicable: false, reason: 'A per-source sub-solve did not converge, so contributions were not separated.' };
+    }
+    contributions.push({
+      sourceId: activeSource.id,
+      sourceLabel: activeSource.label || activeSource.id,
+      sourceType: activeSource.type,
+      sourceValue: Number(activeSource.value) || 0,
+      nodes: subModel.solution.slice(0, subModel.nodeCount).map((entry, index) => ({ index, real: entry[0], imaginary: entry[1] })),
+      components: computeComponentResults(subModel, subComponents, analysis, frequency).map((item) => ({
+        id: item.id,
+        current: item.current,
+        currentReal: item.currentReal,
+        currentImaginary: item.currentImaginary
+      }))
+    });
+  }
+  let maxError = 0;
+  for (let i = 0; i < model.nodeCount; i++) {
+    let sumReal = 0;
+    let sumImaginary = 0;
+    for (const contribution of contributions) {
+      const entry = contribution.nodes[i];
+      sumReal += entry.real;
+      sumImaginary += entry.imaginary;
+    }
+    maxError = Math.max(maxError, Math.abs(sumReal - model.solution[i][0]), Math.abs(sumImaginary - model.solution[i][1]));
+  }
+  return {
+    applicable: true,
+    method: 'Each independent source is solved alone (the others zeroed) and the responses are summed; totals are verified against the combined solve.',
+    sources: independentSources.map((component) => ({ id: component.id, label: component.label || component.id, type: component.type, value: Number(component.value) || 0 })),
+    contributions,
+    verified: maxError < 1e-6,
+    maxNodeVoltageError: maxError
+  };
+}
+
+export function simulateCircuit(circuit, { analysis = 'dc', frequency = 1000 } = {}) {
+  if (!['dc', 'ac'].includes(analysis)) throw new Error('Analysis must be either DC or AC.');
+  if (analysis === 'ac' && (!Number.isFinite(Number(frequency)) || Number(frequency) <= 0)) throw new Error('AC frequency must be above zero.');
+  const alignedCircuit = normalizeCircuitGrid(circuit);
+  const { components, wires } = validateCircuitForSolver(alignedCircuit);
+  const model = solveMnaSystem(components, wires, { analysis, frequency });
+  const { solution, pins, nodeOf, nodeCount, locations, terminalNodes, wireNodes, hasGround, sources, controlBranches, matrix, rhs } = model;
+  const results = computeComponentResults(model, components, analysis, frequency);
+  const superposition = superpositionAnalysis(components, wires, model, { analysis, frequency });
   const nodeVoltages = [
     { node: hasGround ? 'GND' : 'REF', index: -1, voltage: 0, phase: 0, real: 0, imaginary: 0, locations: locations.get(-1) || [] },
     ...Array.from({ length: nodeCount }, (_, i) => ({ node: `N${i + 1}`, index: i, voltage: mag(solution[i]), phase: Math.atan2(solution[i][1], solution[i][0]) * 180 / Math.PI, real: solution[i][0], imaginary: solution[i][1], locations: locations.get(i) || [] }))
@@ -609,7 +684,8 @@ export function simulateCircuit(circuit, { analysis = 'dc', frequency = 1000 } =
   const mesh = meshEquationsFor(components, pins, nodeOf, analysis, frequency);
   return {
     analysis, frequency: analysis === 'ac' ? frequency : null, components: results, nodes: nodeVoltages,
-    terminalNodes, wireNodes, equations: { nodal: nodalEquations, mesh: mesh.equations, meshReason: mesh.reason }
+    terminalNodes, wireNodes, superposition,
+    equations: { nodal: nodalEquations, mesh: mesh.equations, meshReason: mesh.reason }
   };
 }
 

@@ -374,7 +374,7 @@ export const mcpTools = [
   },
   {
     name: 'simulate_circuit',
-    description: 'Run DC operating point or AC phasor simulation on either a saved project (by projectId) or an inline circuit object, returning node voltages, component voltages/currents/powers/phases, and KCL/Mesh equations.',
+    description: 'Run DC operating point or AC phasor simulation on either a saved project (by projectId) or an inline circuit object, returning node voltages, component voltages/currents/powers/phases, KCL/Mesh equations, and (when two or more independent sources are active) a superposition breakdown of each source contribution.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -695,6 +695,20 @@ export async function executeMcpTool(store, name, args = {}, owner = 'mcp-worksp
         real: node.real,
         imaginary: node.imaginary
       })),
+      superposition: solution.superposition?.applicable ? {
+        applicable: true,
+        verified: solution.superposition.verified,
+        method: solution.superposition.method,
+        sources: solution.superposition.sources.map((item) => ({ label: item.label, type: item.type, value: item.value })),
+        nodeContributions: solution.superposition.contributions.map((contribution) => ({
+          source: contribution.sourceLabel,
+          nodes: contribution.nodes.map((entry) => ({ node: `N${entry.index + 1}`, real: entry.real, imaginary: entry.imaginary, magnitude: Math.hypot(entry.real, entry.imaginary) }))
+        })),
+        componentCurrents: solution.superposition.contributions.map((contribution) => ({
+          source: contribution.sourceLabel,
+          components: contribution.components.map((item) => ({ id: item.id, current: item.current, currentReal: item.currentReal, currentImaginary: item.currentImaginary }))
+        }))
+      } : { applicable: false, reason: solution.superposition?.reason || 'Superposition needs two or more active independent sources.' },
       equations: solution.equations
     };
   }

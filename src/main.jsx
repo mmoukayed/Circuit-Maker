@@ -415,7 +415,17 @@ function ComponentSymbol({ component, selected, showLabels, onSelect, onDragStar
   if (type === 'R' || type === 'FUSE' || type === 'NTC' || type === 'LDR') symbol = <><path className={type === 'FUSE' ? 'symbol-fill' : 'symbol'} d={type === 'FUSE' ? 'M-18-8H18V8H-18Z' : 'M-22 0h4l4-9 7 18 7-18 7 18 7-18 4 9h4'} />{type === 'NTC' && <path className="symbol" d="m-12 12 24-24m-5 0h5v5" />}{type === 'LDR' && <path className="symbol" d="m-16-20 8 6m-3-9 3 9-9-2m14 0 8 6m-3-9 3 9-9-2" />}</>;
   if (type === 'C') symbol = <path className="symbol" d="M-5-14v28M5-14v28" />;
   if (type === 'L') symbol = <path className="symbol" d="M-22 0h3c0-15 13-15 13 0 0-15 13-15 13 0 0-15 13-15 13 0h2" />;
-  if (type === 'V' || type === 'AC' || type === 'BATT' || type === 'CLK' || type === 'I') symbol = <><circle className="symbol-fill" cx="0" cy="0" r="21" />{type === 'V' || type === 'BATT' ? <><text className="symbol-text power-mark" x="8" y="4" textAnchor="middle">+</text><text className="symbol-text power-mark" x="-8" y="4" textAnchor="middle">−</text></> : type === 'I' ? <path className="symbol" d="M0 10V-9m0 0-5 5m5-5 5 5" /> : type === 'AC' ? <path className="symbol" d="M-12 0c4-13 8 13 12 0s8 13 12 0" /> : <path className="symbol" d="M-11 6V-6h5v12h6V-6h5v12h6" />}</>;
+  if (type === 'V' || type === 'AC' || type === 'BATT' || type === 'CLK' || type === 'I') {
+    // For current sources, draw the arrow pointing from pin 1 (−, left) toward pin 0 (+, right)
+    // so it tracks the signed current direction. When simulation results are available the arrow
+    // rotates to match the actual current direction (positive = out of pin 0).
+    const iCurrentReal = result?.currentReal ?? (Number(component.value) || 0);
+    // Arrow path points up in local space; rotate(90) points it right (+x, pin 0 side),
+    // rotate(-90) points it left. Positive source current flows pin 0 → pin 1 (left → right
+    // at rotation 0), matching the MNA stamp, so it follows the actual current direction.
+    const arrowRotate = iCurrentReal >= 0 ? 90 : -90;
+    symbol = <><circle className="symbol-fill" cx="0" cy="0" r="21" />{type === 'V' || type === 'BATT' ? <><text className="symbol-text power-mark" x="8" y="4" textAnchor="middle">+</text><text className="symbol-text power-mark" x="-8" y="4" textAnchor="middle">−</text></> : type === 'I' ? <g transform={`rotate(${arrowRotate})`}><path className="symbol" d="M0 10V-9m0 0-5 5m5-5 5 5" /></g> : type === 'AC' ? <path className="symbol" d="M-12 0c4-13 8 13 12 0s8 13 12 0" /> : <path className="symbol" d="M-11 6V-6h5v12h6V-6h5v12h6" />}</>;
+  }
   if (['VCVS', 'VCCS', 'CCCS', 'CCVS'].includes(type)) symbol = <><path className="symbol-fill" d="M0-22 22 0 0 22-22 0Z" />{['VCVS', 'CCVS'].includes(type) ? <><text className="dependent-polarity" x="12" y="4" textAnchor="middle">+</text><text className="dependent-polarity" x="-12" y="4" textAnchor="middle">−</text></> : <path className="symbol" d="M11 8H-10m0 0 5-5m-5 5 5 5" />}<text className="dependent-polarity" x="0" y="-12" textAnchor="middle">+</text><text className="dependent-polarity" x="0" y="20" textAnchor="middle">−</text></>;
   if (type === 'GND') symbol = <><circle className="symbol-fill ground-ring" cx="0" cy="0" r="4" /><path className="symbol" d="M0 4v7M-13 11h26M-9 16h18M-5 21h10" /></>;
   if (type === 'D' || type === 'LED' || type === 'ZENER') symbol = <><path className="symbol-fill" d="M-12-12 9 0-12 12Z" /><path className="symbol" d={type === 'ZENER' ? 'M10-13v7l-4 3m4 1v7l4 3' : 'M10-13v26'} />{type === 'LED' && <path className="symbol" d="m-4-18 8-7m-4 0 4 0v4m3 9 8-7m-4 0 4 0v4" />}</>;
@@ -473,7 +483,7 @@ function ComponentSymbol({ component, selected, showLabels, onSelect, onDragStar
       const probed = probeIndex >= 0 || isCurrentPin;
       return <g key={i}>
         {interactive && activeTool === 'meter' && !unusedControl && <circle className="meter-terminal-hit" cx={pin.x} cy={pin.y} r="10" onClick={(event) => { event.stopPropagation(); onSelect(component.id, at, { x, y }, i); }} />}
-        <circle className={`terminal ${unusedControl ? 'dependent-control-unused' : ''} ${probeIndex === 0 ? 'meter-positive-probe' : probeIndex === 1 ? 'meter-negative-probe' : ''} ${isCurrentPin ? 'meter-current-probe' : ''}`} cx={pin.x} cy={pin.y} r={interactive ? (probed ? 6 : 4.5) : 1.5} onClick={interactive && !unusedControl ? (event) => { event.stopPropagation(); onSelect(component.id, at, { x, y }, i); } : undefined} />
+        <circle className={`terminal ${unusedControl ? 'dependent-control-unused' : ''} ${probeIndex === 0 ? 'meter-positive-probe' : probeIndex === 1 ? 'meter-negative-probe' : ''} ${isCurrentPin ? 'meter-current-probe' : ''}`} cx={pin.x} cy={pin.y} r={interactive ? (probed ? 6 : 4.5) : 1.5} onClick={interactive && !unusedControl ? (event) => { event.stopPropagation(); onSelect(component.id, at, { x, y }, i, true); } : undefined} />
       </g>;
     })}
     {valueLabel && <text className="value-label" x={annotationX} y={isSideLabeled ? -7 : -32} transform={annotationTransform} textAnchor={isSideLabeled ? 'start' : 'middle'}>{valueLabel}</text>}
@@ -1114,7 +1124,7 @@ function App() {
     setSelectedWireId(null); setMultiSelectedWireIds([]);
     setToast('Wire split at a new junction.');
   }
-  function handleSelectComponent(id, terminal, at = null, pinIndex = null) {
+  function handleSelectComponent(id, terminal, at = null, pinIndex = null, isPinClick = false) {
     if (suppressClickRef.current) { suppressClickRef.current = false; return; }
     if (activeTool === 'inspect') return;
     if (activeTool === 'meter') {
@@ -1129,9 +1139,27 @@ function App() {
     setSelectedWireId(null); setMultiSelectedIds([]); setMultiSelectedWireIds([]);
     if (TYPES[activeTool] && at) { addComponent(activeTool, at); return; }
     if (activeTool === 'wire' && terminal) {
-      const at = settings.snap ? { x: roundGrid(terminal.x), y: roundGrid(terminal.y) } : terminal;
-      connectWirePoint(at);
-    } else setSelectedId(id);
+      const pt = settings.snap ? { x: roundGrid(terminal.x), y: roundGrid(terminal.y) } : terminal;
+      connectWirePoint(pt);
+      return;
+    }
+    // Auto-start wiring when clicking an unconnected pin in select mode
+    if (isPinClick && activeTool === 'select' && terminal && Number.isInteger(pinIndex)) {
+      const pt = settings.snap ? { x: roundGrid(terminal.x), y: roundGrid(terminal.y) } : terminal;
+      const isConnected = circuitRef.current.wires.some((wire) => {
+        const route = wireRoute(wire);
+        const ep1 = route[0];
+        const ep2 = route[route.length - 1];
+        return Math.hypot(ep1.x - pt.x, ep1.y - pt.y) <= 10 || Math.hypot(ep2.x - pt.x, ep2.y - pt.y) <= 10;
+      });
+      if (!isConnected) {
+        setActiveTool('wire');
+        setWireStart(pt);
+        setSelectedId(null);
+        return;
+      }
+    }
+    setSelectedId(id);
   }
   function handleDragStart(event, component) {
     if (activeTool !== 'select' || event.button !== 0 || spaceDownRef.current) return;
@@ -1558,11 +1586,12 @@ function App() {
         </section>
         {showResults && <section className={`results-panel ${results ? 'has-results' : ''}`}>
           <div className="results-header"><div className="results-heading"><span className="results-icon"><Icon name="bolt" size={15} /></span><div><strong>Analysis workspace</strong><small>{results ? `${results.analysis.toUpperCase()} solution · ${results.components.length} components · ${results.nodes.length} nodes` : 'Run analysis for operating values and circuit equations.'}</small></div></div><div className="results-header-actions">{results && <span className="result-count"><span className="online-dot" /> SOLVED</span>}<button className="icon-button subtle" onClick={() => setShowResults(false)} title="Hide results"><Icon name="close" size={16} /></button></div></div>
-          <div className="results-tabbar" role="tablist" aria-label="Analysis views">{[['components', 'Components'], ['nodes', 'Nodes'], ['equations', 'Equations'], ['meter', 'Multimeter']].map(([tab, label]) => <button key={tab} role="tab" aria-selected={resultsTab === tab} className={resultsTab === tab ? 'selected' : ''} onClick={() => setResultsTab(tab)}>{label}{tab === 'components' && results ? <small>{results.components.length}</small> : tab === 'nodes' && results ? <small>{results.nodes.length}</small> : null}</button>)}</div>
+          <div className="results-tabbar" role="tablist" aria-label="Analysis views">{[['components', 'Components'], ['nodes', 'Nodes'], ['equations', 'Equations'], ...(results?.superposition?.applicable ? [['superposition', 'Superposition']] : []), ['meter', 'Multimeter']].map(([tab, label]) => <button key={tab} role="tab" aria-selected={resultsTab === tab} className={resultsTab === tab ? 'selected' : ''} onClick={() => setResultsTab(tab)}>{label}{tab === 'components' && results ? <small>{results.components.length}</small> : tab === 'nodes' && results ? <small>{results.nodes.length}</small> : tab === 'superposition' && results?.superposition?.sources ? <small>{results.superposition.sources.length}</small> : null}</button>)}</div>
           <div className="results-content">
             {resultsTab === 'components' && (results ? <div className="results-table-wrap"><table className="results-table"><thead><tr><th>REFERENCE</th><th>TYPE</th><th>VALUE / SETTING</th><th>VOLTAGE</th><th>CURRENT</th><th>ACTIVE POWER</th>{results.analysis === 'ac' && <th>PHASE</th>}</tr></thead><tbody>{results.components.map((item) => { const part = circuit.components.find((component) => component.id === item.id); return <tr key={item.id} onClick={() => { setSelectedId(item.id); setActiveTool('select'); }}><td><span className="table-dot" />{part?.label || item.id}</td><td>{TYPES[part?.type]?.name || part?.type}</td><td className="mono">{part ? componentNominalValue(part) : '—'}</td><td className="mono">{formatValue(item.voltage, 'V')}</td><td className="mono">{formatValue(item.current, 'A')}</td><td className="mono">{formatValue(item.activePower || 0, 'W')}{results.analysis === 'ac' && Math.abs(item.reactivePower || 0) > 1e-10 ? ` · Q ${formatValue(item.reactivePower, 'var')}` : ''}</td>{results.analysis === 'ac' && <td className="mono">{formatValue(item.phase, '°')}</td>}</tr>; })}</tbody></table></div> : <div className="results-empty"><span className="empty-wave">∿</span><span>Component values appear here after you run an analysis.</span><button onClick={runSimulation}><Icon name="play" size={13} /> Run now</button></div>)}
             {resultsTab === 'nodes' && (results ? <div className="results-table-wrap"><table className="results-table"><thead><tr><th>NODE</th><th>VOLTAGE</th>{results.analysis === 'ac' && <th>PHASE</th>}<th>CONNECTED TERMINALS</th></tr></thead><tbody>{results.nodes.map((node) => { const terminalCount = results.terminalNodes.filter((terminal) => terminal.nodeIndex === node.index).length; return <tr key={node.node} className={hoveredNodeIndex === node.index ? 'node-row-hovered' : ''} onMouseEnter={() => setHoveredNodeIndex(node.index)} onMouseLeave={() => setHoveredNodeIndex(null)}><td><span className="table-dot" />{node.node}</td><td className="mono">{formatValue(node.voltage, 'V')}</td>{results.analysis === 'ac' && <td className="mono">{formatValue(node.phase, '°')}</td>}<td>{terminalCount} terminals</td></tr>; })}</tbody></table></div> : <div className="results-empty">Run an analysis to see node voltages.</div>)}
             {resultsTab === 'equations' && (results ? <div className="equation-workspace"><section className="equation-block"><div className="equation-block-head"><strong>Nodal analysis · MNA</strong><small>{results.equations?.nodal?.length || 0} equations</small></div>{results.equations?.nodal?.length ? <div className="equation-list">{results.equations.nodal.map((equation, index) => <code key={`n-${index}`}>{equation}</code>)}</div> : <div className="equation-note">No nodal equations were returned.</div>}</section><section className="equation-block"><div className="equation-block-head"><strong>Mesh analysis</strong><small>{results.equations?.mesh?.length || 0} loops</small></div>{results.equations?.mesh?.length ? <div className="equation-list">{results.equations.mesh.map((equation, index) => <code key={`m-${index}`}>{equation}</code>)}</div> : <div className="equation-note">{results.equations?.meshReason || 'No independent loops were found.'}</div>}</section></div> : <div className="results-empty">Run an analysis to generate nodal and mesh equations.</div>)}
+            {resultsTab === 'superposition' && (results?.superposition?.applicable ? <div className="results-table-wrap superposition-wrap"><div className="equation-note superposition-method">{results.superposition.method}{results.superposition.verified ? ' Contributions verified against the combined solve.' : ''}</div><table className="results-table"><thead><tr><th>NODE</th>{results.superposition.sources.map((source) => <th key={source.id}>{source.label} ALONE<small>{componentNominalValue(source)}</small></th>)}<th>SUM (TOTAL)</th><th>SOLVED</th></tr></thead><tbody>{results.nodes.filter((node) => node.index >= 0).map((node) => { const total = results.superposition.contributions.reduce((sum, contribution) => { const entry = contribution.nodes[node.index]; return { real: sum.real + entry.real, imaginary: sum.imaginary + entry.imaginary }; }, { real: 0, imaginary: 0 }); return <tr key={node.node}><td><span className="table-dot" />{node.node}</td>{results.superposition.contributions.map((contribution) => { const entry = contribution.nodes[node.index]; return <td key={contribution.sourceId} className="mono">{formatValue(Math.hypot(entry.real, entry.imaginary), 'V')}{results.analysis === 'ac' ? <small className="table-sub">{formatValue(Math.atan2(entry.imaginary, entry.real) * 180 / Math.PI, '°')}</small> : null}</td>; })}<td className="mono table-total">{formatValue(Math.hypot(total.real, total.imaginary), 'V')}</td><td className="mono">{formatValue(node.voltage, 'V')}</td></tr>; })}</tbody></table></div> : <div className="results-empty"><span className="empty-wave">Σ</span><span>{results?.superposition?.reason || 'Run an analysis with two or more active independent sources to see per-source contributions.'}</span></div>)}
             {resultsTab === 'meter' && <div className="meter-workspace"><div className="meter-controls-col">{meterModePicker(true)}<div className="meter-display"><span className="meter-readout-label">{meterModeLabel}</span><strong>{meterReadoutDisplay}</strong><small>{meterReadoutSub}</small></div></div>{meterProbeListView}<div className="meter-actions-col">{activeTool !== 'meter' && <button className="button button-run meter-pick" onClick={() => toggleTool('meter')}>Pick probes</button>}<button className="button button-quiet meter-reset" onClick={clearActiveMeterProbes}>Clear probes</button></div><p>{meterMode === 'current' ? 'Click any wire, pin, or component with the Meter tool to measure current.' : meterMode === 'resistance' ? 'Place RED and BLACK probes across two nodes to measure equivalent resistance.' : 'Select two pins or wires with the Meter tool. Recalculates live.'}</p></div>}
           </div>
         </section>}
