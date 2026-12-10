@@ -496,15 +496,24 @@ const TRACE_COLORS = ['#54d9c5', '#7aa2f7', '#ff9e64', '#bb9af7', '#9ece6a', '#e
 
 function formatTimeAxis(seconds) {
   const abs = Math.abs(seconds);
-  if (abs >= 1) return `${seconds.toFixed(2)} s`;
-  if (abs >= 1e-3) return `${(seconds * 1e3).toFixed(2)} ms`;
-  if (abs >= 1e-6) return `${(seconds * 1e6).toFixed(1)} µs`;
-  return `${(seconds * 1e9).toFixed(0)} ns`;
+  if (abs >= 1) return `${formatFixed3(seconds)} s`;
+  if (abs >= 1e-3) return `${formatFixed3(seconds * 1e3)} ms`;
+  if (abs >= 1e-6) return `${formatFixed3(seconds * 1e6)} µs`;
+  return `${formatFixed3(seconds * 1e9)} ns`;
 }
 
 function TransientChart({ times, series, unit, formatValueFn = formatValue }) {
   if (!times?.length || !series?.length) return <div className="results-empty">No transient samples.</div>;
-  const W = 660; const H = 210; const padL = 52; const padR = 14; const padT = 12; const padB = 24;
+  const chartRef = useRef(null);
+  const [chartWidth, setChartWidth] = useState(660);
+  useEffect(() => {
+    const element = chartRef.current;
+    if (!element || typeof ResizeObserver === 'undefined') return undefined;
+    const observer = new ResizeObserver(([entry]) => setChartWidth(Math.max(420, Math.round(entry.contentRect.width))));
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+  const W = chartWidth; const H = 240; const padL = 66; const padR = 18; const padT = 15; const padB = 30;
   const values = series.flatMap((entry) => entry.samples);
   let vMin = Math.min(0, ...values); let vMax = Math.max(0, ...values);
   if (vMax - vMin < 1e-12) { vMax += 1; vMin -= 1; }
@@ -513,7 +522,7 @@ function TransientChart({ times, series, unit, formatValueFn = formatValue }) {
   const y = (v) => padT + (1 - (v - vMin) / (vMax - vMin)) * (H - padT - padB);
   const gridY = [0, 0.25, 0.5, 0.75, 1].map((f) => vMin + f * (vMax - vMin));
   const gridX = [0, 0.25, 0.5, 0.75, 1].map((f) => tMin + f * (tMax - tMin));
-  return <div className="transient-chart">
+  return <div className="transient-chart" ref={chartRef}>
     <svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" role="img" aria-label="Transient waveform">
       {gridY.map((v, i) => <line key={`gy-${i}`} className="chart-grid" x1={padL} x2={W - padR} y1={y(v)} y2={y(v)} />)}
       {gridX.map((t, i) => <line key={`gx-${i}`} className="chart-grid" x1={x(t)} x2={x(t)} y1={padT} y2={H - padB} />)}
@@ -601,31 +610,53 @@ function App() {
   const [wireStart, setWireStart] = useState(null);
   const [resultsTab, setResultsTab] = useState('components');
   const [tracePart, setTracePart] = useState('');
+  const [voltageTracePart, setVoltageTracePart] = useState('');
   const [resultsHeight, setResultsHeight] = useState(() => {
-    try { const saved = Number(localStorage.getItem('cm-results-h')); return Number.isFinite(saved) && saved >= 94 ? saved : 177; } catch { return 177; }
+    try { const saved = Number(localStorage.getItem('cm-results-h')); return Number.isFinite(saved) && saved >= 300 ? saved : 390; } catch { return 390; }
   });
   const resultsHeightRef = useRef(resultsHeight);
+  const preferredResultsHeightRef = useRef(resultsHeight);
   resultsHeightRef.current = resultsHeight;
+  const workbenchColumnRef = useRef(null);
+  function minResultsHeightForViewport() {
+    return window.innerHeight < 360 ? 74 : 94;
+  }
+  function maxResultsHeightForViewport() {
+    const column = workbenchColumnRef.current;
+    const minimum = minResultsHeightForViewport();
+    if (!column) return Math.max(minimum, window.innerHeight - 260);
+    const toolbarHeight = column.querySelector('.canvas-toolbar')?.getBoundingClientRect().height || 48;
+    const resizeHeight = column.querySelector('.results-resize')?.getBoundingClientRect().height || 7;
+    const canvasReserve = Math.min(140, Math.max(64, column.clientHeight * 0.33));
+    return Math.max(minimum, column.clientHeight - toolbarHeight - resizeHeight - canvasReserve);
+  }
   const startResultsResize = (event) => {
     if (event.button !== 0) return;
     event.preventDefault();
     const handle = event.currentTarget;
     const startY = event.clientY;
     const startHeight = resultsHeightRef.current;
+    const pointerId = event.pointerId;
+    try { handle.setPointerCapture(pointerId); } catch {}
     handle.classList.add('dragging');
     const onMove = (moveEvent) => {
-      const next = Math.round(Math.min(Math.max(startHeight + (startY - moveEvent.clientY), 94), window.innerHeight - 260));
+      if (moveEvent.pointerId !== pointerId) return;
+      const next = Math.round(Math.min(Math.max(startHeight + (startY - moveEvent.clientY), minResultsHeightForViewport()), maxResultsHeightForViewport()));
       resultsHeightRef.current = next;
+      preferredResultsHeightRef.current = next;
       setResultsHeight(next);
     };
     const onUp = () => {
       handle.classList.remove('dragging');
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      try { if (handle.hasPointerCapture(pointerId)) handle.releasePointerCapture(pointerId); } catch {}
       try { localStorage.setItem('cm-results-h', String(resultsHeightRef.current)); } catch {}
     };
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointermove', onMove, { passive: true });
+    window.addEventListener('pointerup', onUp, { once: true });
+    window.addEventListener('pointercancel', onUp, { once: true });
   };
   const [meterMode, setMeterMode] = useState('voltage');
   const [meterProbes, setMeterProbes] = useState([]);
@@ -884,6 +915,25 @@ function App() {
     const observer = new ResizeObserver(([entry]) => setCanvasSize({ width: entry.contentRect.width, height: entry.contentRect.height }));
     observer.observe(element);
     return () => observer.disconnect();
+  }, []);
+  useEffect(() => {
+    const column = workbenchColumnRef.current;
+    if (!column) return undefined;
+    const clampPanelToViewport = () => {
+      const minimum = minResultsHeightForViewport();
+      const next = Math.min(Math.max(minimum, preferredResultsHeightRef.current), maxResultsHeightForViewport());
+      if (next === resultsHeightRef.current) return;
+      resultsHeightRef.current = next;
+      setResultsHeight(next);
+    };
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(clampPanelToViewport);
+    observer?.observe(column);
+    window.addEventListener('resize', clampPanelToViewport);
+    clampPanelToViewport();
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener('resize', clampPanelToViewport);
+    };
   }, []);
   useEffect(() => {
     const onOutsidePointer = (event) => {
@@ -1607,7 +1657,7 @@ function App() {
         <div className="library-tip"><span className="tip-spark">✳</span><div><strong>Quick placement</strong><p>Press a key, then click the canvas. Drag a part directly onto the workbench.</p></div></div>
         <div className="library-footer"><span className="online-dot" /> Local workspace <span className="footer-version">v1.0</span></div>
       </aside>
-      <main className="workbench-column">
+      <main className="workbench-column" ref={workbenchColumnRef} style={{ '--results-h': `${resultsHeight}px` }}>
         <div className="canvas-toolbar"><div className="canvas-breadcrumb"><button className="library-reopen" title="Show components" aria-label="Show components" onClick={() => setLibraryOpen(true)}><Icon name="grid" size={15} /></button><span className="breadcrumb-muted">SCHEMATIC</span><span className="breadcrumb-slash">/</span><span>MAIN CIRCUIT</span><span className={`draft-chip ${isSharedView ? 'shared-chip' : ''}`}>{isSharedView ? 'SHARED' : 'DRAFT'}</span></div><div className="canvas-toolbar-actions"><button className={`small-tool ${settings.grid ? 'tool-on' : ''}`} title="Toggle grid" onClick={() => setSettings((current) => ({ ...current, grid: !current.grid }))}><Icon name="grid" size={15} /><span>Grid</span></button><button className="small-tool" title="Undo (Ctrl+Z)" disabled={!editHistory.past.length} onClick={undoCircuit}><Icon name="undo" size={15} /></button><button className="small-tool" title="Redo (Ctrl+Shift+Z)" disabled={!editHistory.future.length} onClick={redoCircuit}><Icon name="redo" size={15} /></button>{(selected || multiSelectedIds.length > 0) && <><span className="toolbar-separator" /><button className="small-tool" title="Rotate 90° (R)" onClick={rotateSelected}><Icon name="rotate" size={15} /></button><button className="small-tool" title="Flip horizontally" onClick={() => flipSelected('flipX')}><Icon name="flipH" size={15} /></button><button className="small-tool" title="Flip vertically" onClick={() => flipSelected('flipY')}><Icon name="flipV" size={15} /></button></>}<span className="toolbar-separator" />{(analysis === 'ac' || analysis === 'tran') && <label className="frequency-input" title="Source frequency (AC sine / CLK rate)"><input type="number" min="0.01" value={frequency} onChange={(event) => setFrequency(Number(event.target.value))} /><span>Hz</span></label>}{analysis === 'tran' && <><label className="frequency-input" title="Stop time in seconds"><input type="number" min="0.000001" step="0.000001" value={tstop} onChange={(event) => setTstop(Number(event.target.value))} /><span>stop (s)</span></label><label className="frequency-input" title="Step in seconds; 0 = automatic"><input type="number" min="0" step="0.000001" value={tstep} onChange={(event) => setTstep(Number(event.target.value))} /><span>step (s)</span></label></>}<div className="analysis-select"><button className={analysis === 'dc' ? 'selected' : ''} onClick={() => setAnalysis('dc')}>DC</button><button className={analysis === 'ac' ? 'selected' : ''} onClick={() => setAnalysis('ac')}>AC</button><button className={analysis === 'tran' ? 'selected' : ''} onClick={() => setAnalysis('tran')} title="Transient time-domain analysis">TRAN</button></div><button className="button button-run" onClick={runSimulation} disabled={busy}><Icon name="play" size={15} />{busy ? 'Running…' : 'Run analysis'}<kbd>↵</kbd></button></div></div>
         <section className="canvas-shell" ref={canvasRef}>
           <div className="canvas-coordinate coordinate-top">X 00.00</div><div className="canvas-coordinate coordinate-side">Y 00.00</div>
@@ -1663,7 +1713,7 @@ function App() {
           {circuit.components.length === 0 && <div className="empty-canvas"><span className="empty-spark">✳</span><h2>Start with a component</h2><p>Choose a part from the library, then click anywhere to place it.</p><button className="button button-run" onClick={() => { setActiveTool('V'); }}>Add a voltage source</button></div>}
         </section>
         {showResults && <div className="results-resize" onPointerDown={startResultsResize} title="Drag to resize the analysis panel" />}
-        {showResults && <section className={`results-panel ${results ? 'has-results' : ''}`} style={{ '--results-h': `${resultsHeight}px` }}>
+        {showResults && <section className={`results-panel ${results ? 'has-results' : ''}`} style={{ '--results-h': `${resultsHeight}px`, '--results-min-h': `${minResultsHeightForViewport()}px` }}>
           <div className="results-header"><div className="results-heading"><span className="results-icon"><Icon name="bolt" size={15} /></span><div><strong>Analysis workspace</strong><small>{results ? `${results.analysis.toUpperCase()} solution · ${results.components.length} components · ${results.nodes.length} nodes` : 'Run analysis for operating values and circuit equations.'}</small></div></div><div className="results-header-actions">{results && <span className="result-count"><span className="online-dot" /> SOLVED</span>}<button className="icon-button subtle" onClick={() => setShowResults(false)} title="Hide results"><Icon name="close" size={16} /></button></div></div>
           <div className="results-tabbar" role="tablist" aria-label="Analysis views">{[['components', 'Components'], ['nodes', 'Nodes'], ...(results?.analysis === 'tran' ? [['time', 'Time domain']] : []), ['equations', 'Equations'], ...(results?.superposition?.applicable ? [['superposition', 'Superposition']] : []), ['meter', 'Multimeter']].map(([tab, label]) => <button key={tab} role="tab" aria-selected={resultsTab === tab} className={resultsTab === tab ? 'selected' : ''} onClick={() => setResultsTab(tab)}>{label}{tab === 'components' && results ? <small>{results.components.length}</small> : tab === 'nodes' && results ? <small>{results.nodes.length}</small> : tab === 'time' && results ? <small>{results.points}</small> : tab === 'superposition' && results?.superposition?.sources ? <small>{results.superposition.sources.length}</small> : null}</button>)}</div>
           <div className="results-content">
@@ -1671,10 +1721,14 @@ function App() {
             {resultsTab === 'nodes' && (results ? <div className="results-table-wrap"><table className="results-table"><thead><tr><th>NODE</th><th>VOLTAGE</th>{results.analysis === 'ac' && <th>PHASE</th>}<th>CONNECTED TERMINALS</th></tr></thead><tbody>{results.nodes.map((node) => { const terminalCount = results.terminalNodes.filter((terminal) => terminal.nodeIndex === node.index).length; return <tr key={node.node} className={hoveredNodeIndex === node.index ? 'node-row-hovered' : ''} onMouseEnter={() => setHoveredNodeIndex(node.index)} onMouseLeave={() => setHoveredNodeIndex(null)}><td><span className="table-dot" />{node.node}</td><td className="mono">{formatValue(node.voltage, 'V')}</td>{results.analysis === 'ac' && <td className="mono">{formatValue(node.phase, '°')}</td>}<td>{terminalCount} terminals</td></tr>; })}</tbody></table></div> : <div className="results-empty">Run an analysis to see node voltages.</div>)}
             {resultsTab === 'equations' && (results ? <div className="equation-workspace"><section className="equation-block"><div className="equation-block-head"><strong>Nodal analysis · MNA</strong><small>{results.equations?.nodal?.length || 0} equations</small></div>{results.equations?.nodal?.length ? <div className="equation-list">{results.equations.nodal.map((equation, index) => <code key={`n-${index}`}>{equation}</code>)}</div> : <div className="equation-note">No nodal equations were returned.</div>}</section><section className="equation-block"><div className="equation-block-head"><strong>Mesh analysis</strong><small>{results.equations?.mesh?.length || 0} loops</small></div>{results.equations?.mesh?.length ? <div className="equation-list">{results.equations.mesh.map((equation, index) => <code key={`m-${index}`}>{equation}</code>)}</div> : <div className="equation-note">{results.equations?.meshReason || 'No independent loops were found.'}</div>}</section></div> : <div className="results-empty">Run an analysis to generate nodal and mesh equations.</div>)}
             {resultsTab === 'time' && (results?.analysis === 'tran' ? (() => {
+              const voltageTraces = results.componentVoltageTraces || [];
+              const activeVoltageTrace = voltageTraces.find((entry) => entry.id === voltageTracePart)
+                || voltageTraces.find((entry) => entry.type === 'C') || voltageTraces[0];
               const activeTrace = results.componentTraces.find((entry) => entry.id === (tracePart || results.componentTraces[0]?.id)) || results.componentTraces[0];
+              const traceOptions = (traces) => traces.map((trace) => <option key={trace.id} value={trace.id}>{trace.label} · {TYPES[trace.type]?.name || trace.type}</option>);
               return <div className="time-domain-workspace">
-                <section className="equation-block"><div className="equation-block-head"><strong>Node voltages</strong><small>{results.points} samples · stop {formatTimeAxis(results.tstop)} · step {formatTimeAxis(results.tstep)}</small></div><TransientChart times={results.times} series={results.nodeTraces.map((trace) => ({ key: trace.node, name: trace.node, samples: trace.samples }))} unit="V" /></section>
-                <section className="equation-block"><div className="equation-block-head"><strong>Component current</strong><select className="trace-select" value={activeTrace?.id || ''} onChange={(event) => setTracePart(event.target.value)}>{results.componentTraces.map((trace) => <option key={trace.id} value={trace.id}>{trace.label} · {TYPES[trace.type]?.name || trace.type}</option>)}</select></div><TransientChart times={results.times} series={activeTrace ? [{ key: activeTrace.id, name: `I(${activeTrace.label})`, samples: activeTrace.samples }] : []} unit="A" /></section>
+                <section className="equation-block"><div className="equation-block-head"><strong>Voltage across element</strong><select className="trace-select" value={activeVoltageTrace?.id || ''} onChange={(event) => setVoltageTracePart(event.target.value)}>{traceOptions(voltageTraces)}</select></div><div className="trace-meta">{results.points} samples · stop {formatTimeAxis(results.tstop)} · step {formatTimeAxis(results.tstep)}</div><TransientChart times={results.times} series={activeVoltageTrace ? [{ key: activeVoltageTrace.id, name: `V(${activeVoltageTrace.label})`, samples: activeVoltageTrace.samples }] : []} unit="V" /></section>
+                <section className="equation-block"><div className="equation-block-head"><strong>Current through element</strong><select className="trace-select" value={activeTrace?.id || ''} onChange={(event) => setTracePart(event.target.value)}>{traceOptions(results.componentTraces)}</select></div><div className="trace-meta">{results.points} samples · stop {formatTimeAxis(results.tstop)} · step {formatTimeAxis(results.tstep)}</div><TransientChart times={results.times} series={activeTrace ? [{ key: activeTrace.id, name: `I(${activeTrace.label})`, samples: activeTrace.samples }] : []} unit="A" /></section>
               </div>;
             })() : <div className="results-empty"><span className="empty-wave">∿</span><span>Switch the toolbar to TRAN and run the analysis.</span></div>)}
             {resultsTab === 'superposition' && (results?.superposition?.applicable ? <div className="results-table-wrap superposition-wrap"><div className="equation-note superposition-method">{results.superposition.method}{results.superposition.verified ? ' Contributions verified against the combined solve.' : ''}</div><table className="results-table"><thead><tr><th>NODE</th>{results.superposition.sources.map((source) => <th key={source.id}>{source.label} ALONE<small>{componentNominalValue(source)}</small></th>)}<th>SUM (TOTAL)</th><th>SOLVED</th></tr></thead><tbody>{results.nodes.filter((node) => node.index >= 0).map((node) => { const total = results.superposition.contributions.reduce((sum, contribution) => { const entry = contribution.nodes[node.index]; return { real: sum.real + entry.real, imaginary: sum.imaginary + entry.imaginary }; }, { real: 0, imaginary: 0 }); return <tr key={node.node}><td><span className="table-dot" />{node.node}</td>{results.superposition.contributions.map((contribution) => { const entry = contribution.nodes[node.index]; return <td key={contribution.sourceId} className="mono">{formatValue(Math.hypot(entry.real, entry.imaginary), 'V')}{results.analysis === 'ac' ? <small className="table-sub">{formatValue(Math.atan2(entry.imaginary, entry.real) * 180 / Math.PI, '°')}</small> : null}</td>; })}<td className="mono table-total">{formatValue(Math.hypot(total.real, total.imaginary), 'V')}</td><td className="mono">{formatValue(node.voltage, 'V')}</td></tr>; })}</tbody></table></div> : <div className="results-empty"><span className="empty-wave">Σ</span><span>{results?.superposition?.reason || 'Run an analysis with two or more active independent sources to see per-source contributions.'}</span></div>)}

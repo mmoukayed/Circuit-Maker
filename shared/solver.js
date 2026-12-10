@@ -669,6 +669,102 @@ const timeSourceValue = (component, t, frequency) => {
   return value;
 };
 
+function exactSingleCapacitorWaveform(components, wires, times, frequency) {
+  const capacitors = components.filter((component) => component.type === 'C');
+  if (capacitors.length !== 1) return null;
+  const capacitor = capacitors[0];
+  if (!(Number(capacitor.value) > 0)) return null;
+  const supported = new Set([...RESISTOR_TYPES, 'POT', 'GND', 'V', 'AC', 'BATT', 'CLK', 'I', 'SW', 'BTN', 'C']);
+  if (components.some((component) => !supported.has(component.type) || (['SW', 'BTN'].includes(component.type) && Number(component.value) <= 0.5))) return null;
+
+  const reversedRotation = ((Number(capacitor.rotation) || 0) + 180) % 360;
+  const withOpenCapacitor = (sourceComponents, { clocks = 'low', acAsSine = false } = {}) => sourceComponents.map((component) => {
+    if (component.id === capacitor.id) return { ...component, type: 'I', value: 0, rotation: reversedRotation };
+    if (component.type === 'CLK') return { ...component, value: clocks === 'high' ? Number(component.value) || 0 : 0 };
+    if (component.type === 'AC' && acAsSine) return { ...component, type: 'V' };
+    return component;
+  });
+  const openVoltage = (sourceComponents, options) => {
+    const model = solveMnaSystem(withOpenCapacitor(sourceComponents, options), wires, { analysis: 'dc' });
+    const [a, b] = model.pins.get(capacitor.id);
+    const voltage = (pin) => { const node = model.nodeOf(pin); return node < 0 ? 0 : model.solution[node][0]; };
+    return voltage(a) - voltage(b);
+  };
+
+  let lowOpen;
+  let highOpen;
+  let sineAmplitude;
+  let resistance;
+  try {
+    lowOpen = openVoltage(components, { clocks: 'low' });
+    highOpen = openVoltage(components, { clocks: 'high' });
+    sineAmplitude = openVoltage(components.map((component) => component.type === 'CLK' ? { ...component, value: 0 } : component), { clocks: 'low', acAsSine: true }) - lowOpen;
+
+    const testComponents = components.map((component) => {
+      if (component.id === capacitor.id) return { ...component, type: 'V', value: 1, rotation: reversedRotation };
+      if (VOLTAGE_SOURCE_TYPES.has(component.type)) return { ...component, value: 0 };
+      if (component.type === 'I') return { ...component, value: 0 };
+      return component;
+    });
+    const test = solveMnaSystem(testComponents, wires, { analysis: 'dc' });
+    const testCurrent = test.solution[test.branchIndex.get(capacitor.id)]?.[0];
+    if (!Number.isFinite(testCurrent) || Math.abs(testCurrent) < 1e-12) return null;
+    resistance = 1 / Math.abs(testCurrent);
+  } catch {
+    return null;
+  }
+  if (!Number.isFinite(resistance) || resistance <= 1e-12 || resistance > 1e12) return null;
+
+  const tau = resistance * Number(capacitor.value);
+  if (!Number.isFinite(tau) || tau <= 0) return null;
+  const omega = 2 * Math.PI * Math.max(Number(frequency) || 0, 0);
+  const halfPeriod = 1 / (2 * Math.max(Number(frequency) || 1, 1e-9));
+  const hasClock = components.some((component) => component.type === 'CLK');
+  const advance = (initial, base, from, to) => {
+    const interval = to - from;
+    if (interval <= 0) return initial;
+    const decay = Math.exp(-interval / tau);
+    let result = initial * decay + base * (1 - decay);
+    if (Math.abs(sineAmplitude) > 1e-14 && omega > 0) {
+      const lambda = 1 / tau;
+      const phase0 = omega * from;
+      const phase1 = omega * to;
+      const integral = (lambda * Math.sin(phase1) - omega * Math.cos(phase1)
+        - decay * (lambda * Math.sin(phase0) - omega * Math.cos(phase0))) / (lambda * lambda + omega * omega);
+      result += lambda * sineAmplitude * integral;
+    }
+    return result;
+  };
+  const values = [0];
+  for (let index = 1; index < times.length; index += 1) {
+    const start = times[index - 1];
+    const end = times[index];
+    let cursor = start;
+    let voltage = values[index - 1];
+    let segments = 0;
+    while (cursor < end - 1e-15 && segments < 10000) {
+      let segmentEnd = end;
+      if (hasClock) {
+        const edge = (Math.floor(cursor / halfPeriod + 1e-10) + 1) * halfPeriod;
+        if (edge > cursor + 1e-15 && edge < segmentEnd) segmentEnd = edge;
+      }
+      const midpoint = cursor + (segmentEnd - cursor) / 2;
+      const phase = (((midpoint * frequency) % 1) + 1) % 1;
+      const base = hasClock && phase < 0.5 ? highOpen : hasClock ? lowOpen : lowOpen;
+      voltage = advance(voltage, base, cursor, segmentEnd);
+      cursor = segmentEnd;
+      segments += 1;
+    }
+    values.push(voltage);
+  }
+  const currents = times.map((time, index) => {
+    const phase = (((time * frequency) % 1) + 1) % 1;
+    const base = hasClock && phase < 0.5 ? highOpen : hasClock ? lowOpen : lowOpen;
+    return (base + sineAmplitude * Math.sin(omega * time) - values[index]) / resistance;
+  });
+  return { capacitorId: capacitor.id, voltages: values, currents };
+}
+
 /**
  * Transient (time-domain) analysis using implicit backward-Euler companion models:
  * each capacitor becomes a conductance C/dt in parallel with a current source (C/dt)·v_prev,
@@ -811,9 +907,11 @@ export function simulateTransient(circuit, { tstop = 0.005, tstep = null, freque
   const times = [];
   const nodeSamples = Array.from({ length: nodeCount }, () => []);
   const componentSamples = components.filter((c) => c.type !== 'GND').map((c) => ({ id: c.id, label: c.label || c.id, type: c.type, samples: [] }));
+  const componentVoltageSamples = components.filter((c) => c.type !== 'GND').map((c) => ({ id: c.id, label: c.label || c.id, type: c.type, samples: [] }));
   const sampleIndex = new Map(componentSamples.map((entry, index) => [entry.id, index]));
   let lastNodeVoltages = Array.from({ length: nodeCount }, () => 0);
   let lastComponentCurrents = new Map();
+  let lastComponentVoltages = new Map();
 
   for (let step = 0; step <= stepCount; step++) {
     const t = Math.min(step * dt, stop);
@@ -858,12 +956,15 @@ export function simulateTransient(circuit, { tstop = 0.005, tstep = null, freque
       times.push(Number(t.toPrecision(10)));
       for (let i = 0; i < nodeCount; i++) nodeSamples[i].push(nodeVoltage(i));
       const currents = new Map();
+      const voltages = new Map();
       for (const component of components) {
         if (component.type === 'GND') continue;
         const componentPins = pins.get(component.id);
         const a = nodeOf(componentPins[0]);
         const b = nodeOf(componentPins[1]);
         const v = nodeVoltage(a) - nodeVoltage(b);
+        voltages.set(component.id, v);
+        componentVoltageSamples[sampleIndex.get(component.id)].samples.push(v);
         const value = Number(component.value) || 0;
         let current = 0;
         if (RESISTOR_TYPES.has(component.type)) current = v / value;
@@ -889,12 +990,26 @@ export function simulateTransient(circuit, { tstop = 0.005, tstep = null, freque
         entry.samples.push(current);
       }
       lastComponentCurrents = currents;
+      lastComponentVoltages = voltages;
       lastNodeVoltages = Array.from({ length: nodeCount }, (_, i) => nodeVoltage(i));
     }
 
     // advance reactive state
     for (const cap of capacitors) cap.voltage = nodeVoltage(cap.a) - nodeVoltage(cap.b);
     for (const ind of inductors) ind.current = ind.current + ind.conductance * (nodeVoltage(ind.a) - nodeVoltage(ind.b));
+  }
+
+  // A single capacitor in a linear resistive network is a first-order RC system.
+  // Use its closed-form exponential response (including square-wave clock edges and
+  // sinusoidal forcing) so the displayed capacitor trace is not an Euler-shaped guess.
+  const exactCapacitor = exactSingleCapacitorWaveform(components, wires, times, frequencyValue);
+  if (exactCapacitor) {
+    const voltageTrace = componentVoltageSamples[sampleIndex.get(exactCapacitor.capacitorId)];
+    const currentTrace = componentSamples[sampleIndex.get(exactCapacitor.capacitorId)];
+    voltageTrace.samples = exactCapacitor.voltages;
+    currentTrace.samples = exactCapacitor.currents;
+    lastComponentVoltages.set(exactCapacitor.capacitorId, exactCapacitor.voltages.at(-1) ?? 0);
+    lastComponentCurrents.set(exactCapacitor.capacitorId, exactCapacitor.currents.at(-1) ?? 0);
   }
 
   const nodeVoltages = [
@@ -906,7 +1021,7 @@ export function simulateTransient(circuit, { tstop = 0.005, tstep = null, freque
   const finalCurrents = components.map((component) => ({
     id: component.id,
     value: Number(component.value) || 0,
-    voltage: 0,
+    voltage: lastComponentVoltages.get(component.id) ?? 0,
     voltagePhase: 0,
     current: Math.abs(lastComponentCurrents.get(component.id) ?? 0),
     currentReal: lastComponentCurrents.get(component.id) ?? 0,
@@ -918,7 +1033,7 @@ export function simulateTransient(circuit, { tstop = 0.005, tstep = null, freque
   return {
     analysis: 'tran', frequency: frequencyValue, tstop: stop, tstep: dt, steps: stepCount, points: times.length,
     times, nodeTraces: nodeSamples.map((samples, i) => ({ node: `N${i + 1}`, index: i, samples })),
-    componentTraces: componentSamples,
+    componentTraces: componentSamples, componentVoltageTraces: componentVoltageSamples,
     components: finalCurrents, nodes: nodeVoltages, terminalNodes, wireNodes,
     superposition: { applicable: false, reason: 'Superposition contributions are available for DC and AC analyses.' },
     equations: { nodal: [], mesh: [], meshReason: 'Mesh equations are generated for DC and AC analyses only.' }

@@ -692,6 +692,13 @@ export async function executeMcpTool(store, name, args = {}, owner = 'mcp-worksp
           name: TYPES[trace.type]?.name || trace.type,
           samples: trace.samples.map((value) => Number(value.toFixed(10)))
         })),
+        componentVoltageTraces: (solution.componentVoltageTraces || []).map((trace) => ({
+          id: trace.id,
+          label: partById.get(trace.id)?.label || trace.label,
+          type: trace.type,
+          name: TYPES[trace.type]?.name || trace.type,
+          samples: trace.samples.map((value) => Number(value.toFixed(10)))
+        })),
         nodes: solution.nodes.map((node) => ({ node: node.node, index: node.index, voltage: node.voltage, phase: node.phase, real: node.real, imaginary: node.imaginary }))
       };
     }
