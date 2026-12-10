@@ -118,7 +118,26 @@ export async function handleAppRequest(request, { store, env = {}, url = new URL
   if (!isOAuthRoute && !isMcpRoute && !isApiRoute) return null;
 
   if (pathname === '/api/health' && method === 'GET') {
-    return Response.json({ ok: true, runtime });
+    return Response.json({ ok: true, runtime, firebase: Boolean(env.FIREBASE_API_KEY && env.FIREBASE_PROJECT_ID && env.FIREBASE_APP_ID) });
+  }
+
+  if (pathname === '/api/firebase-config' && method === 'GET') {
+    const apiKey = env.FIREBASE_API_KEY || '';
+    const projectId = env.FIREBASE_PROJECT_ID || '';
+    const appId = env.FIREBASE_APP_ID || '';
+    if (!apiKey || !projectId || !appId) {
+      return Response.json({ enabled: false, reason: 'Set FIREBASE_API_KEY, FIREBASE_PROJECT_ID, and FIREBASE_APP_ID to enable Analytics and Performance Monitoring.' });
+    }
+    return Response.json({
+      enabled: true,
+      config: {
+        apiKey,
+        authDomain: env.FIREBASE_AUTH_DOMAIN || `${projectId}.firebaseapp.com`,
+        projectId,
+        appId,
+        ...(env.FIREBASE_MEASUREMENT_ID ? { measurementId: env.FIREBASE_MEASUREMENT_ID } : {})
+      }
+    });
   }
 
   let sessionSecret;

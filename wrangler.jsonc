@@ -22,7 +22,11 @@
 	},
 	"vars": {
 		"PUBLIC_URL": "https://circuitmaker.mohd.top",
-		"MCP_OWNER_ID": "mcp-workspace"
+		"MCP_OWNER_ID": "mcp-workspace",
+		"FIREBASE_API_KEY": "",
+		"FIREBASE_PROJECT_ID": "",
+		"FIREBASE_APP_ID": "",
+		"FIREBASE_MEASUREMENT_ID": ""
 	},
 	"d1_databases": [
 		{

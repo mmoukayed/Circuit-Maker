@@ -60,6 +60,19 @@ For MCP clients that use static headers, sign in with Google, open **Workbench s
 - **Components & wiring**: `add_component`, `update_component`, `remove_component`, `add_wire` (supports pin-based `from`/`to` endpoints with orthogonal routing), `remove_wire`
 - **Simulation & measurements**: `simulate_circuit` (DC or AC on a saved `projectId` or inline `circuit`), `measure_multimeter` (`voltage`, `current`, or `resistance`)
 
+## Firebase (Analytics + Performance Monitoring)
+
+Optional Firebase web telemetry. Set the public web-app config (Firebase console → Project settings → Your apps → Web app) as environment variables:
+
+```
+FIREBASE_API_KEY=
+FIREBASE_PROJECT_ID=
+FIREBASE_APP_ID=
+FIREBASE_MEASUREMENT_ID=
+```
+
+When set, `GET /api/firebase-config` enables the client, which loads the Firebase SDK on demand (code-split, zero cost when disabled) and activates Google Analytics and Performance Monitoring (web vitals). Custom events: `sign_in`, `sign_out`, `simulation_run` (with analysis type and circuit size), `circuit_saved`, `component_placed`, `project_opened`, `shared_circuit_opened`, `share_link_copied`, `mcp_token_generated`, `analytics_opt_in`. Users can opt out via **Workbench settings → Usage analytics**, which stores consent locally and denies `analytics_storage`. On Cloudflare, set the values with `wrangler secret put FIREBASE_API_KEY` (etc.) or in the `wrangler.jsonc` vars block.
+
 ## Supported schematic components
 
 The library includes resistors, capacitors, inductors, potentiometers, fuses, transformers, DC/AC sources, batteries, clocks, four dependent source types (VCVS, VCCS, CCCS, and CCVS), crystals, diodes, LEDs, Zener diodes, BJTs, MOSFETs, switches, push buttons, relays, op amps, 555 timers, logic gates, thermistors, photoresistors, temperature and Hall sensors, ultrasonic sensors, lamps, motors, buzzers, and ground.
